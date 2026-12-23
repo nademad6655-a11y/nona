@@ -91,13 +91,17 @@ public class Scan extends Service {
                 if (r > 0) wins++; else if (r < 0) losses++;
             }
             int min = Logic.strictness(prefs(this).getInt("minScore", 4), wins, losses, mood);
+            long len = bar(this).equals("15m") ? 900_000L : bar(this).equals("1H") ? 3600_000L : 4 * 3600_000L;
+            String slot = bar(this) + min + ":" + System.currentTimeMillis() / len;
+            boolean fresh = !slot.equals(prefs(this).getString("slot", ""));
             for (Map.Entry<String, double[]> e : t.entrySet()) {
-                if (!running) break;
+                if (!running || !fresh) break;
                 status("بيفحص " + (++done) + " من " + t.size());
                 try { predict(e.getKey()); check(e.getKey(), swaps.contains(e.getKey()), min, e.getValue()[1] < 1e6, mood); }
                 catch (InterruptedException x) { throw x; }
                 catch (Exception ignored) { }
             }
+            if (running) prefs(this).edit().putString("slot", slot).apply();
             status("آخر فحص: " + Main.time(System.currentTimeMillis()));
         } catch (Exception e) {
             if (running) status("مشكلة في الاتصال، هيحاول تاني");

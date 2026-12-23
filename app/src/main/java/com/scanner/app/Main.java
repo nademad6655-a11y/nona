@@ -18,12 +18,31 @@ public class Main extends Activity {
     private final Handler h = new Handler(Looper.getMainLooper());
     private LinearLayout list, chips, nav; private TextView status, toggle; private EditText search; private ScrollView scroll;
     private int chip, limit = 40; private TextView banner;
+    private long fetched;
+    private final Map<String, TextView[]> rows = new HashMap<>();
+    private final Live live = new Live((sym, last, vol, open) -> h.post(() -> apply(sym, last, vol, open)));
     private final Map<String, android.graphics.Bitmap> icons = new HashMap<>();
     private final Set<String> asked = new HashSet<>();
     private final java.util.concurrent.ExecutorService loader = java.util.concurrent.Executors.newFixedThreadPool(3);
     private int tab; private Map<String, double[]> prices = new LinkedHashMap<>(); private boolean loading;
     private String shown = "";
-    private final Runnable tick = new Runnable() { public void run() { fetch(); refresh(); h.postDelayed(this, 5000); } };
+    private final Runnable tick = new Runnable() { public void run() {
+        if (prices.isEmpty() || System.currentTimeMillis() - fetched > 60_000) fetch();
+        refresh(); live.watch(rows.keySet()); h.postDelayed(this, 3000); } };
+
+    /** Update one row in place so scrolling and taps are not disturbed. */
+    private void apply(String sym, double last, double vol, double open) {
+        double[] v = prices.get(sym);
+        if (v == null) return;
+        v[0] = last; v[1] = vol; v[2] = open;
+        TextView[] r = rows.get(sym);
+        if (r == null) return;
+        r[0].setText(line(v));
+        double c = change(v);
+        r[1].setText(String.format(Locale.US, "%+.2f%%", c));
+        r[1].setBackground(round(c >= 0 ? 0xFF25A750 : 0xFFCA3F64, 12));
+    }
+    private static String line(double[] v) { return num(v[0]) + String.format(Locale.US, "  حجم %.1fM", v[1] / 1e6); }
 
     static String num(double v) { return new BigDecimal(v).round(new MathContext(6)).stripTrailingZeros().toPlainString(); }
     static String time(long t) {
@@ -84,14 +103,14 @@ public class Main extends Activity {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0);
     }
     @Override protected void onResume() { super.onResume(); redraw(); h.post(tick); }
-    @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); }
+    @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); live.close(); }
     @Override protected void onDestroy() { super.onDestroy(); loader.shutdownNow(); }
 
     private void fetch() {
         if (loading) return;
         loading = true;
         new Thread(() -> {
-            try { Map<String, double[]> t = Okx.tickers(); h.post(() -> { prices = t; refresh(); }); }
+            try { Map<String, double[]> t = Okx.tickers(); h.post(() -> { prices = t; fetched = System.currentTimeMillis(); refresh(); live.watch(rows.keySet()); }); }
             catch (Exception ignored) { }
             finally { h.post(() -> loading = false); }
         }).start();
@@ -117,6 +136,7 @@ public class Main extends Activity {
         for (int i = 0; i < nav.getChildCount(); i++) ((TextView) nav.getChildAt(i)).setTextColor(i == tab ? TEXT : MUTED);
         search.setVisibility(tab < 3 ? View.VISIBLE : View.GONE);
         chips.removeAllViews();
+        rows.clear();
         list.removeAllViews();
         try {
             if (tab == 0) market(q);
@@ -218,7 +238,8 @@ public class Main extends Activity {
         r.addView(icon(sym));
         LinearLayout mid = column(); mid.setPadding(dp(10), 0, dp(6), 0);
         mid.addView(bold(sym + (favs(this).contains(sym) ? " ★" : ""), 17, TEXT));
-        if (v != null) mid.addView(text(num(v[0]) + String.format(Locale.US, "  حجم %.1fM", v[1] / 1e6), 13, TEXT));
+        TextView price = v == null ? null : text(line(v), 13, TEXT);
+        if (price != null) mid.addView(price);
         if (fc != null) {
             int d = fc.getInt("dir");
             double move = Math.abs(fc.getDouble("target") / fc.getDouble("entry") - 1) * 100;
@@ -231,6 +252,7 @@ public class Main extends Activity {
             TextView badge = bold(String.format(Locale.US, "%+.2f%%", c), 15, Color.WHITE); badge.setGravity(Gravity.CENTER);
             badge.setPadding(0, dp(9), 0, dp(9)); badge.setBackground(round(c >= 0 ? 0xFF25A750 : 0xFFCA3F64, 12));
             r.addView(badge, new LinearLayout.LayoutParams(dp(86), -2));
+            rows.put(sym, new TextView[]{price, badge});
         }
         r.setOnClickListener(x -> menu(sym, null));
         list.addView(r);
@@ -447,6 +469,9 @@ public class Main extends Activity {
         b.show();
     }
     private void open(String url) {
+        if (url.startsWith("https://www.okx.com/trade-")) try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.okinc.okex.gp")); return;
+        } catch (ActivityNotFoundException ignored) { }
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (ActivityNotFoundException e) { toast("مفيش متصفح"); }
     }
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
