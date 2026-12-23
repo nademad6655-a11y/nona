@@ -5,7 +5,6 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.os.*;
 import java.util.*;
-import java.util.regex.Pattern;
 import org.json.*;
 
 public class Scan extends Service {
@@ -15,6 +14,22 @@ public class Scan extends Service {
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("s", 0); }
     static String bar(Context c) { return prefs(c).getString("bar", "15m"); }
     static String bigBar(Context c) { String b = bar(c); return b.equals("15m") ? "1H" : b.equals("1H") ? "4H" : "1D"; }
+
+    /** {mood, BTC 24h change, median move, percent of coins up} over liquid coins. */
+    static double[] summary(Map<String, double[]> t) {
+        List<Double> moves = new ArrayList<>();
+        int up = 0;
+        for (double[] v : t.values()) {
+            if (v[1] < 1e6 || v[2] <= 0) continue;
+            double c = (v[0] / v[2] - 1) * 100;
+            moves.add(Math.abs(c)); if (c > 0) up++;
+        }
+        Collections.sort(moves);
+        double[] b = t.get("BTC");
+        double btc = b != null && b[2] > 0 ? (b[0] / b[2] - 1) * 100 : 0;
+        double median = moves.isEmpty() ? 0 : moves.get(moves.size() / 2);
+        return new double[]{Logic.mood(btc, median), btc, median, moves.isEmpty() ? 0 : 100.0 * up / moves.size()};
+    }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -57,21 +72,29 @@ public class Scan extends Service {
     /** One pass, holding the wake lock only while working, then sleep until the alarm. */
     private void sweep() {
         PowerManager.WakeLock lock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "scan:sweep");
-        lock.acquire(10 * 60 * 1000L);
+        lock.acquire(20 * 60 * 1000L);
         try {
             LinkedHashMap<String, double[]> t = Okx.tickers();
             priceAlerts(t);
             track();
             after24h("log");
             after24h("fc");
-            news();
+            Ai.news(prefs(this));
+            double[] m = summary(t);
+            int mood = (int) m[0];
+            Ai.judge(prefs(this), String.format(Locale.US, "BTC 24h %+.2f%%, median move %.2f%%, coins up %.0f%%", m[1], m[2], m[3]));
             Set<String> swaps = Okx.swaps();
-            int min = prefs(this).getInt("minScore", 4), done = 0;
+            int wins = 0, losses = 0, done = 0;
+            JSONArray past = new JSONArray(prefs(this).getString("log", "[]"));
+            for (int i = 0; i < past.length() && wins + losses < 30; i++) {
+                int r = past.getJSONObject(i).getInt("result");
+                if (r > 0) wins++; else if (r < 0) losses++;
+            }
+            int min = Logic.strictness(prefs(this).getInt("minScore", 4), wins, losses, mood);
             for (Map.Entry<String, double[]> e : t.entrySet()) {
-                if (!running || done >= 60) break;
-                if (e.getValue()[1] < 1e6) continue;
-                status("بيفحص " + (++done) + " من 60");
-                try { predict(e.getKey()); check(e.getKey(), swaps.contains(e.getKey()), min); }
+                if (!running) break;
+                status("بيفحص " + (++done) + " من " + t.size());
+                try { predict(e.getKey()); check(e.getKey(), swaps.contains(e.getKey()), min, e.getValue()[1] < 1e6, mood); }
                 catch (InterruptedException x) { throw x; }
                 catch (Exception ignored) { }
             }
@@ -85,7 +108,7 @@ public class Scan extends Service {
         }
     }
 
-    private void check(String sym, boolean hasSwap, int min) throws Exception {
+    private void check(String sym, boolean hasSwap, int min, boolean thin, int mood) throws Exception {
         List<Logic.Candle> k = Okx.candles(sym, bar(this), 1);
         Logic.Signal s = Logic.analyze(k, min);
         if (s == null) return;
@@ -98,13 +121,15 @@ public class Scan extends Service {
         }
         int big = Logic.trend(Okx.candles(sym, bigBar(this), 1));
         double funding = hasSwap ? Okx.funding(sym) : 0;
-        Logic.Advice a = Logic.advise(s, big, hasSwap, funding);
+        Logic.Advice a = Logic.advise(s, big, hasSwap && mood < 2, funding);
+        if (thin) { a.trade = false; a.futures = false; a.leverage = 1; a.why = "سيولة ضعيفة (أقل من 1M)، مخاطرة عالية"; }
+        else if (mood == 2) a.why += " • السوق غير مستقر، من غير رافعة";
         JSONObject o = new JSONObject().put("sym", sym).put("dir", s.dir).put("score", s.score)
             .put("entry", s.entry).put("stop", s.stop).put("target", s.target)
             .put("time", System.currentTimeMillis()).put("candle", s.ts).put("bar", bar(this))
             .put("trade", a.trade).put("futures", a.futures).put("lev", a.leverage).put("why", a.why).put("result", 0);
         JSONArray fresh = new JSONArray().put(o);
-        for (int i = 0; i < log.length() && i < 199; i++) fresh.put(log.get(i));
+        for (int i = 0; i < log.length() && i < 499; i++) fresh.put(log.get(i));
         prefs(this).edit().putString("log", fresh.toString()).putLong(key, System.currentTimeMillis()).apply();
         boolean on = prefs(this).getBoolean(s.dir > 0 ? "nBuy" : "nSell", true);
         boolean favOk = !prefs(this).getBoolean("nFav", false) || Main.favs(this).contains(sym);
@@ -126,7 +151,7 @@ public class Scan extends Service {
         double price = k.get(k.size() - 1).c;
         JSONArray fresh = new JSONArray().put(new JSONObject().put("sym", sym).put("time", now)
             .put("entry", price).put("target", price * (1 + move / 100)).put("dir", move > 0 ? 1 : -1).put("strength", Math.abs(Logic.votes(k))));
-        for (int i = 0; i < all.length() && i < 199; i++) fresh.put(all.get(i));
+        for (int i = 0; i < all.length() && i < 1199; i++) fresh.put(all.get(i));
         prefs(this).edit().putString("fc", fresh.toString()).apply();
     }
 
@@ -191,22 +216,5 @@ public class Scan extends Service {
         }
         for (String s : hit) al.remove(s);
         if (!hit.isEmpty()) prefs(this).edit().putString("priceAlerts", al.toString()).apply();
-    }
-
-    /** OKX announcements (English) tagged with an Arabic risk label. */
-    private void news() {
-        String[][] tags = {{"delist", "⚠ شطب عملة"}, {"suspend|halt", "⚠ إيقاف مؤقت"}, {"hack|exploit|breach", "⚠ اختراق"},
-            {"list", "إدراج جديد"}};
-        try {
-            JSONArray a = new JSONObject(Okx.read(Okx.BASE + "/api/v5/support/announcements"))
-                .getJSONArray("data").getJSONObject(0).getJSONArray("details");
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject o = a.getJSONObject(i); String tag = "إعلان";
-                for (String[] x : tags)
-                    if (Pattern.compile(x[0], Pattern.CASE_INSENSITIVE).matcher(o.getString("title")).find()) { tag = x[1]; break; }
-                o.put("tag", tag);
-            }
-            prefs(this).edit().putString("news", a.toString()).apply();
-        } catch (Exception ignored) { }
     }
 }

@@ -137,6 +137,20 @@ public final class Logic {
         return day * votes / 3.0 * 0.5;
     }
 
+    /** 0 calm, 1 choppy, 2 unstable. Changes are 24h percents. */
+    public static int mood(double btcChange, double medianMove) {
+        if (Math.abs(btcChange) >= 5 || medianMove >= 7) return 2;
+        if (Math.abs(btcChange) >= 2.5 || medianMove >= 3.5) return 1;
+        return 0;
+    }
+    /** Ask for stronger signals after a bad run or in an unstable market. */
+    public static int strictness(int chosen, int wins, int losses, int mood) {
+        int m = chosen;
+        if (wins + losses >= 10 && wins < 0.35 * (wins + losses)) m++;
+        if (mood == 2) m++;
+        return Math.min(5, m);
+    }
+
     public static final class Advice {
         public boolean futures, trade; public int leverage = 1; public String why;
     }

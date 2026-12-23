@@ -17,7 +17,7 @@ public class Main extends Activity {
     static final int GREEN = 0xFF2EBD85, RED = 0xFFF6465D, TEXT = 0xFFEAECEF, MUTED = 0xFF848E9C, GOLD = 0xFFF0B90B, BG = 0xFF0B0E11, CARD = 0xFF151A21;
     private final Handler h = new Handler(Looper.getMainLooper());
     private LinearLayout list, chips, nav; private TextView status, toggle; private EditText search; private ScrollView scroll;
-    private int chip, limit = 40;
+    private int chip, limit = 40; private TextView banner;
     private final Map<String, android.graphics.Bitmap> icons = new HashMap<>();
     private final Set<String> asked = new HashSet<>();
     private final java.util.concurrent.ExecutorService loader = java.util.concurrent.Executors.newFixedThreadPool(3);
@@ -49,6 +49,8 @@ public class Main extends Activity {
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         LinearLayout root = column(); root.setBackgroundColor(BG); root.setFitsSystemWindows(true); root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         TextView title = bold("ماسح العملات", 26, GOLD); title.setPadding(dp(16), dp(10), dp(16), dp(8)); root.addView(title);
+        banner = bold("", 14, TEXT); banner.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, -2); bp.setMargins(dp(14), 0, dp(14), dp(8)); root.addView(banner, bp);
         LinearLayout panel = column(); panel.setBackground(round(CARD, 16)); panel.setPadding(dp(14), dp(10), dp(14), dp(14));
         status = bold("", 16, MUTED); panel.addView(status);
         toggle = bold("", 18, BG); toggle.setGravity(Gravity.CENTER); toggle.setPadding(0, dp(13), 0, dp(13));
@@ -106,6 +108,7 @@ public class Main extends Activity {
         status.setText("● " + (Scan.running ? p.getString("status", "") : "متوقف"));
         status.setTextColor(Scan.running ? GREEN : MUTED);
         paintToggle();
+        paintBanner(p);
         String q = search.getText().toString().trim().toUpperCase(Locale.US);
         String key = tab + "|" + chip + "|" + limit + q + p.getString("log", "").hashCode() + "," + p.getString("fc", "").hashCode()
             + "," + p.getString("news", "").hashCode() + (tab < 4 ? String.valueOf(System.identityHashCode(prices)) : "");
@@ -122,6 +125,20 @@ public class Main extends Activity {
             else if (tab == 4) settings();
             else news();
         } catch (JSONException e) { add("تعذر عرض البيانات", MUTED); }
+    }
+    private void paintBanner(SharedPreferences p) {
+        if (prices.isEmpty()) { banner.setVisibility(View.GONE); return; }
+        double[] m = Scan.summary(prices);
+        int mood = (int) m[0], color = mood == 0 ? GREEN : mood == 1 ? GOLD : RED;
+        String[] names = {"🟢 السوق هادي ومناسب للتداول", "🟡 السوق متذبذب، خلي بالك", "🔴 السوق غير مستقر، الأفضل تستنى"};
+        String s = names[mood] + String.format(Locale.US, "\nBTC %+.1f%%  •  صاعدة %.0f%%  •  متوسط الحركة %.1f%%", m[1], m[3], m[2]);
+        String key = p.getString("aiKey", "");
+        if (!key.isEmpty() && System.currentTimeMillis() - p.getLong("aiTime", 0) < 2 * 3600_000L)
+            s += "\n🤖 " + p.getString("aiMood", "") + "  (" + time(p.getLong("aiTime", 0)) + ")";
+        else if (!key.isEmpty()) s += "\n🤖 " + (p.getString("aiError", "").isEmpty() ? "رأي الذكاء الاصطناعي بيظهر بعد الفحص" : p.getString("aiError", ""));
+        else s += "\nتقييم حسابي (ضيف مفتاح الذكاء الاصطناعي من الإعدادات)";
+        banner.setText(s); banner.setVisibility(View.VISIBLE);
+        android.graphics.drawable.GradientDrawable g = round(CARD, 14); g.setStroke(dp(1), color); banner.setBackground(g);
     }
     private void chipRow(String... names) {
         for (int i = 0; i < names.length; i++) {
@@ -322,7 +339,8 @@ public class Main extends Activity {
         if (a.length() == 0) add("مفيش أخبار لسه، شغّل الفحص", MUTED);
         for (int i = 0; i < a.length(); i++) {
             JSONObject o = a.getJSONObject(i); String url = o.getString("url");
-            card(o.getString("tag"), o.getString("title"), GOLD, v -> open(url));
+            card(o.getString("tag") + "  •  " + o.optString("src") + "  •  " + time(o.optLong("ts")),
+                o.has("ar") ? o.getString("ar") : o.getString("title"), GOLD, v -> open(url));
         }
     }
     private void settings() {
@@ -335,6 +353,8 @@ public class Main extends Activity {
             p.edit().putInt("minScore", min == 5 ? 3 : min + 1).apply(); shown = ""; refresh(); }));
         list.addView(button("رأس المال: " + num(p.getFloat("capital", 100)) + " USDT", v -> ask("رأس المال USDT", x -> p.edit().putFloat("capital", (float) x).apply())));
         list.addView(button("المخاطرة للصفقة: " + num(p.getFloat("risk", 1)) + "%", v -> ask("النسبة % (من 0.1 لـ 5)", x -> p.edit().putFloat("risk", (float) Math.max(.1, Math.min(5, x))).apply())));
+        list.addView(button(p.getString("aiKey", "").isEmpty() ? "إضافة مفتاح الذكاء الاصطناعي (Gemini)" : "تغيير أو مسح مفتاح الذكاء الاصطناعي", v -> aiKey()));
+        list.addView(button("احصل على مفتاح مجاني", v -> open("https://aistudio.google.com/apikey")));
         list.addView(button("امسح سجل الفرص", v -> p.edit().remove("log").apply()));
     }
 
@@ -402,6 +422,15 @@ public class Main extends Activity {
         } catch (JSONException e) { toast("تعذر الحساب"); }
     }
 
+    private void aiKey() {
+        EditText e = new EditText(this); e.setSingleLine(true); e.setHint("الصق المفتاح هنا");
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle("مفتاح Gemini").setView(e)
+            .setPositiveButton("حفظ", (d, w) -> {
+                Scan.prefs(this).edit().putString("aiKey", e.getText().toString().trim()).putLong("aiTime", 0).putString("aiError", "").apply(); redraw(); })
+            .setNegativeButton("مسح", (d, w) -> { Scan.prefs(this).edit().remove("aiKey").remove("aiMood").apply(); redraw(); })
+            .show();
+    }
     private interface Num { void take(double v); }
     private void ask(String title, Num done) {
         EditText e = new EditText(this); e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
