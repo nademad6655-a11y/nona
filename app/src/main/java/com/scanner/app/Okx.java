@@ -24,7 +24,7 @@ final class Okx {
         if (!"0".equals(o.optString("code"))) throw new IOException("OKX " + o.optString("code"));
         return o.getJSONArray("data");
     }
-    /** symbol (BTC) -> {last, quote volume 24h}, top by volume first. */
+    /** symbol (BTC) -> {last, quote volume 24h, price 24h ago}, top by volume first. */
     static LinkedHashMap<String, double[]> tickers() throws Exception {
         JSONArray a = data("/api/v5/market/tickers?instType=SPOT");
         List<Object[]> rows = new ArrayList<>();
@@ -34,8 +34,8 @@ final class Okx {
             String id = t.getString("instId");
             if (!id.endsWith("-USDT")) continue;
             String sym = id.substring(0, id.length() - 5);
-            double last = t.optDouble("last", 0), vol = t.optDouble("volCcy24h", 0);
-            if (!stable.contains(sym) && last > 0) rows.add(new Object[]{sym, new double[]{last, vol}});
+            double last = t.optDouble("last", 0), vol = t.optDouble("volCcy24h", 0), open = t.optDouble("open24h", 0);
+            if (!stable.contains(sym) && last > 0) rows.add(new Object[]{sym, new double[]{last, vol, open}});
         }
         Collections.sort(rows, (x, y) -> Double.compare(((double[]) y[1])[1], ((double[]) x[1])[1]));
         LinkedHashMap<String, double[]> m = new LinkedHashMap<>();

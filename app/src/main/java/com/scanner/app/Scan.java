@@ -125,7 +125,7 @@ public class Scan extends Service {
         if (move == 0) return;
         double price = k.get(k.size() - 1).c;
         JSONArray fresh = new JSONArray().put(new JSONObject().put("sym", sym).put("time", now)
-            .put("entry", price).put("target", price * (1 + move / 100)).put("dir", move > 0 ? 1 : -1));
+            .put("entry", price).put("target", price * (1 + move / 100)).put("dir", move > 0 ? 1 : -1).put("strength", Math.abs(Logic.votes(k))));
         for (int i = 0; i < all.length() && i < 199; i++) fresh.put(all.get(i));
         prefs(this).edit().putString("fc", fresh.toString()).apply();
     }

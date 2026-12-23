@@ -16,7 +16,11 @@ import org.json.*;
 public class Main extends Activity {
     static final int GREEN = 0xFF2EBD85, RED = 0xFFF6465D, TEXT = 0xFFEAECEF, MUTED = 0xFF848E9C, GOLD = 0xFFF0B90B, BG = 0xFF0B0E11, CARD = 0xFF151A21;
     private final Handler h = new Handler(Looper.getMainLooper());
-    private LinearLayout list; private TextView status; private EditText search;
+    private LinearLayout list, chips, nav; private TextView status, toggle; private EditText search; private ScrollView scroll;
+    private int chip, limit = 40;
+    private final Map<String, android.graphics.Bitmap> icons = new HashMap<>();
+    private final Set<String> asked = new HashSet<>();
+    private final java.util.concurrent.ExecutorService loader = java.util.concurrent.Executors.newFixedThreadPool(3);
     private int tab; private Map<String, double[]> prices = new LinkedHashMap<>(); private boolean loading;
     private String shown = "";
     private final Runnable tick = new Runnable() { public void run() { fetch(); refresh(); h.postDelayed(this, 5000); } };
@@ -37,29 +41,49 @@ public class Main extends Activity {
         return s;
     }
 
+    private static final String[] TABS = {"السوق", "صعود", "هبوط", "الفرص", "إعدادات", "أخبار"};
+    private static final String[] ICONS = {"◉", "▲", "▼", "★", "⚙", "✉"};
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        getWindow().setStatusBarColor(BG);
+        getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         LinearLayout root = column(); root.setBackgroundColor(BG); root.setFitsSystemWindows(true); root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        LinearLayout top = row();
-        top.addView(button("ابدأ", v -> startForegroundService(new Intent(this, Scan.class))));
-        top.addView(button("إيقاف", v -> stopService(new Intent(this, Scan.class))));
-        root.addView(top);
-        status = text("", 13, MUTED); root.addView(status);
-        LinearLayout tabs = row();
-        String[] names = {"الفرص", "السوق", "الأداء", "أخبار", "إعدادات", "توقعات"};
-        for (int i = 0; i < names.length; i++) { final int n = i; tabs.addView(button(names[i], v -> { tab = n; shown = ""; search.setVisibility(n == 1 ? View.VISIBLE : View.GONE); refresh(); })); }
-        root.addView(tabs);
-        search = new EditText(this); search.setHint("ابحث (BTC)"); search.setSingleLine(true); search.setTextColor(TEXT); search.setHintTextColor(MUTED);
-        search.setVisibility(View.GONE); root.addView(search);
-        list = column(); ScrollView sv = new ScrollView(this); sv.addView(list);
-        root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
-        root.addView(text("تنبيهات فنية وليست نصيحة مالية. العقود بالرافعة ممكن تخسرك رأس المال.", 11, MUTED));
+        TextView title = bold("ماسح العملات", 26, GOLD); title.setPadding(dp(16), dp(10), dp(16), dp(8)); root.addView(title);
+        LinearLayout panel = column(); panel.setBackground(round(CARD, 16)); panel.setPadding(dp(14), dp(10), dp(14), dp(14));
+        status = bold("", 16, MUTED); panel.addView(status);
+        toggle = bold("", 18, BG); toggle.setGravity(Gravity.CENTER); toggle.setPadding(0, dp(13), 0, dp(13));
+        toggle.setOnClickListener(v -> {
+            if (Scan.running) { Scan.running = false; stopService(new Intent(this, Scan.class)); }
+            else { startForegroundService(new Intent(this, Scan.class)); Scan.running = true; }
+            paintToggle();
+        });
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2); tp.topMargin = dp(8); panel.addView(toggle, tp);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, -2); pp.setMargins(dp(14), 0, dp(14), dp(4)); root.addView(panel, pp);
+        search = new EditText(this); search.setHint("ابحث عن عملة (BTC)"); search.setSingleLine(true); search.setTextColor(TEXT); search.setHintTextColor(MUTED);
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
+            public void onTextChanged(CharSequence s, int a, int c, int d) { }
+            public void afterTextChanged(android.text.Editable e) { redraw(); }
+        });
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2); sp.setMargins(dp(14), 0, dp(14), 0); root.addView(search, sp);
+        chips = row(); chips.setPadding(dp(10), dp(4), dp(10), dp(4)); root.addView(chips);
+        list = column(); scroll = new ScrollView(this); scroll.addView(list);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        TextView warn = text("تنبيهات فنية وليست نصيحة مالية. العقود بالرافعة عالية الخطورة.", 10, MUTED); warn.setGravity(Gravity.CENTER); root.addView(warn);
+        nav = row();
+        for (int i = 0; i < TABS.length; i++) {
+            final int n = i;
+            TextView t = text(ICONS[i] + "\n" + TABS[i], 12, MUTED); t.setGravity(Gravity.CENTER); t.setPadding(0, dp(6), 0, dp(8));
+            t.setOnClickListener(v -> { tab = n; chip = 0; limit = 40; scroll.scrollTo(0, 0); redraw(); });
+            nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        root.addView(nav);
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0);
     }
-    @Override protected void onResume() { super.onResume(); h.post(tick); }
+    @Override protected void onResume() { super.onResume(); redraw(); h.post(tick); }
     @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); }
+    @Override protected void onDestroy() { super.onDestroy(); loader.shutdownNow(); }
 
     private void fetch() {
         if (loading) return;
@@ -70,50 +94,186 @@ public class Main extends Activity {
             finally { h.post(() -> loading = false); }
         }).start();
     }
+    private void redraw() { shown = ""; refresh(); }
+    private void paintToggle() {
+        toggle.setText(Scan.running ? "إيقاف الفحص" : "ابدأ الفحص");
+        toggle.setBackground(round(Scan.running ? 0xFFC93C5F : GOLD, 14));
+    }
 
     /** Rebuild the list only when what it shows changed. */
     private void refresh() {
         SharedPreferences p = Scan.prefs(this);
-        status.setText(p.getString("status", "متوقف"));
+        status.setText("● " + (Scan.running ? p.getString("status", "") : "متوقف"));
+        status.setTextColor(Scan.running ? GREEN : MUTED);
+        paintToggle();
         String q = search.getText().toString().trim().toUpperCase(Locale.US);
-        String key = tab + q + p.getString("log", "") + p.getString("fc", "") + p.getString("news", "") + (tab < 2 || tab == 5 ? String.valueOf(System.identityHashCode(prices)) : "");
+        String key = tab + "|" + chip + "|" + limit + q + p.getString("log", "").hashCode() + "," + p.getString("fc", "").hashCode()
+            + "," + p.getString("news", "").hashCode() + (tab < 4 ? String.valueOf(System.identityHashCode(prices)) : "");
         if (key.equals(shown)) return;
         shown = key;
+        for (int i = 0; i < nav.getChildCount(); i++) ((TextView) nav.getChildAt(i)).setTextColor(i == tab ? TEXT : MUTED);
+        search.setVisibility(tab < 3 ? View.VISIBLE : View.GONE);
+        chips.removeAllViews();
         list.removeAllViews();
         try {
-            if (tab == 0) signals(); else if (tab == 1) market(q); else if (tab == 2) performance(); else if (tab == 3) news(); else if (tab == 4) settings(); else forecasts();
+            if (tab == 0) market(q);
+            else if (tab < 3) forecasts(q, tab == 1 ? 1 : -1);
+            else if (tab == 3) { chipRow("الكل", "شراء", "بيع", "فوري", "عقود", "الأداء"); if (chip == 5) performance(); else signals(); }
+            else if (tab == 4) settings();
+            else news();
         } catch (JSONException e) { add("تعذر عرض البيانات", MUTED); }
+    }
+    private void chipRow(String... names) {
+        for (int i = 0; i < names.length; i++) {
+            final int n = i;
+            TextView t = bold(names[i], 13, i == chip ? TEXT : MUTED); t.setGravity(Gravity.CENTER); t.setPadding(0, dp(9), 0, dp(9));
+            if (i == chip) t.setBackground(round(0xFF2A2F37, 12));
+            t.setOnClickListener(v -> { chip = n; limit = 40; redraw(); });
+            chips.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+    }
+
+    private static double change(double[] v) { return v[2] > 0 ? (v[0] / v[2] - 1) * 100 : 0; }
+    private Map<String, JSONObject> latest() throws JSONException {
+        Map<String, JSONObject> m = new LinkedHashMap<>();
+        JSONArray a = new JSONArray(Scan.prefs(this).getString("fc", "[]"));
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.getJSONObject(i);
+            if (!m.containsKey(o.getString("sym"))) m.put(o.getString("sym"), o);
+        }
+        return m;
+    }
+
+    private void market(String q) throws JSONException {
+        chipRow("الكل", "المفضلة", "الأعلى صعوداً", "الأعلى هبوطاً");
+        if (prices.isEmpty()) { add("بيحمل الأسعار...", MUTED); return; }
+        Set<String> f = favs(this);
+        Map<String, JSONObject> fc = latest();
+        int up = 0, down = 0;
+        List<String> syms = new ArrayList<>();
+        for (Map.Entry<String, double[]> e : prices.entrySet()) {
+            double c = change(e.getValue());
+            if (c > 0) up++; else if (c < 0) down++;
+            if (e.getKey().contains(q) && (chip != 1 || f.contains(e.getKey()))) syms.add(e.getKey());
+        }
+        if (chip >= 2) {
+            int side = chip == 2 ? -1 : 1;
+            Collections.sort(syms, (x, y) -> side * Double.compare(change(prices.get(x)), change(prices.get(y))));
+        }
+        LinearLayout count = row();
+        TextView a = bold("▲ صاعدة " + up, 15, GREEN), b = bold("▼ هابطة " + down, 15, RED);
+        a.setGravity(Gravity.CENTER); b.setGravity(Gravity.CENTER);
+        count.addView(a, new LinearLayout.LayoutParams(0, -2, 1f)); count.addView(b, new LinearLayout.LayoutParams(0, -2, 1f));
+        list.addView(count);
+        for (int i = 0; i < syms.size() && i < limit; i++) coin(syms.get(i), fc.get(syms.get(i)));
+        more(syms.size());
+        if (syms.isEmpty()) add(chip == 1 ? "دوس على أي عملة وضيفها للمفضلة" : "مفيش نتيجة", MUTED);
+    }
+    private void forecasts(String q, int side) throws JSONException {
+        Map<String, JSONObject> fc = latest();
+        JSONArray all = new JSONArray(Scan.prefs(this).getString("fc", "[]"));
+        int done = 0, right = 0;
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject o = all.getJSONObject(i);
+            if (o.getInt("dir") != side || !o.has("move24")) continue;
+            done++; if (side * o.getDouble("move24") > 0) right++;
+        }
+        add((side > 0 ? "المتوقع صعودها" : "المتوقع هبوطها") + " خلال ٢٤ ساعة\n🟢 قوي  🟡 متوسط (حسب اتفاق المؤشرات، مش نسبة مضمونة)"
+            + (done == 0 ? "" : "\nالتوقعات اللي اتحققت: " + right + " من " + done), MUTED);
+        List<JSONObject> rows = new ArrayList<>();
+        for (JSONObject o : fc.values()) if (o.getInt("dir") == side && o.getString("sym").contains(q)) rows.add(o);
+        Collections.sort(rows, (x, y) -> y.optInt("strength") - x.optInt("strength"));
+        for (int i = 0; i < rows.size() && i < limit; i++) {
+            coin(rows.get(i).getString("sym"), rows.get(i));
+            box(rows.get(i), prices.get(rows.get(i).getString("sym")));
+        }
+        more(rows.size());
+        if (rows.isEmpty()) add("دوس «ابدأ الفحص» واستنى شوية", MUTED);
+    }
+    private void more(int total) {
+        if (total <= limit) return;
+        TextView t = bold("عرض المزيد (" + (total - limit) + ")", 15, GOLD); t.setGravity(Gravity.CENTER); t.setPadding(0, dp(14), 0, dp(14));
+        t.setOnClickListener(v -> { limit += 40; redraw(); }); list.addView(t);
+    }
+    private void coin(String sym, JSONObject fc) throws JSONException {
+        double[] v = prices.get(sym);
+        LinearLayout r = row(); r.setGravity(Gravity.CENTER_VERTICAL); r.setPadding(dp(14), dp(11), dp(14), dp(11));
+        r.addView(icon(sym));
+        LinearLayout mid = column(); mid.setPadding(dp(10), 0, dp(6), 0);
+        mid.addView(bold(sym + (favs(this).contains(sym) ? " ★" : ""), 17, TEXT));
+        if (v != null) mid.addView(text(num(v[0]) + String.format(Locale.US, "  حجم %.1fM", v[1] / 1e6), 13, TEXT));
+        if (fc != null) {
+            int d = fc.getInt("dir");
+            double move = Math.abs(fc.getDouble("target") / fc.getDouble("entry") - 1) * 100;
+            mid.addView(bold((fc.optInt("strength") >= 3 ? "🟢" : "🟡") + " ٢٤س: " + (d > 0 ? "▲ صعود " : "▼ هبوط ")
+                + String.format(Locale.US, "~%.1f%%", move), 12, d > 0 ? GREEN : RED));
+        }
+        r.addView(mid, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (v != null) {
+            double c = change(v);
+            TextView badge = bold(String.format(Locale.US, "%+.2f%%", c), 15, Color.WHITE); badge.setGravity(Gravity.CENTER);
+            badge.setPadding(0, dp(9), 0, dp(9)); badge.setBackground(round(c >= 0 ? 0xFF25A750 : 0xFFCA3F64, 12));
+            r.addView(badge, new LinearLayout.LayoutParams(dp(86), -2));
+        }
+        r.setOnClickListener(x -> menu(sym, null));
+        list.addView(r);
+    }
+    private View icon(String sym) {
+        FrameLayout f = new FrameLayout(this);
+        TextView letter = bold(sym.substring(0, 1), 16, Color.WHITE); letter.setGravity(Gravity.CENTER);
+        letter.setBackground(round(Color.HSVToColor(new float[]{Math.abs(sym.hashCode() % 360), .6f, .55f}), 18));
+        f.addView(letter, new FrameLayout.LayoutParams(dp(36), dp(36)));
+        android.graphics.Bitmap bmp = icons.get(sym);
+        if (bmp != null) {
+            ImageView i = new ImageView(this); i.setImageBitmap(bmp); letter.setVisibility(View.INVISIBLE);
+            f.addView(i, new FrameLayout.LayoutParams(dp(36), dp(36)));
+        } else if (asked.add(sym)) loader.execute(() -> {
+            try {
+                java.net.URLConnection c = new java.net.URL("https://raw.githubusercontent.com/spothq/cryptocurrency-icons/master/128/color/"
+                    + sym.toLowerCase(Locale.US) + ".png").openConnection();
+                c.setConnectTimeout(10000); c.setReadTimeout(10000);
+                android.graphics.Bitmap got = android.graphics.BitmapFactory.decodeStream(c.getInputStream());
+                if (got != null) h.post(() -> { icons.put(sym, got); redraw(); });
+            } catch (Exception ignored) { }
+        });
+        return f;
     }
 
     private void signals() throws JSONException {
         JSONArray a = new JSONArray(Scan.prefs(this).getString("log", "[]"));
-        if (a.length() == 0) add("لسه مفيش فرص. دوس «ابدأ» واستنى", MUTED);
-        for (int i = 0; i < a.length() && i < 50; i++) {
+        int n = 0;
+        for (int i = 0; i < a.length() && n < limit; i++) {
             JSONObject o = a.getJSONObject(i); Logic.Signal s = signal(o); String sym = o.getString("sym");
+            boolean trade = o.getBoolean("trade"), fut = o.getBoolean("futures");
+            if (chip == 1 && s.dir < 0 || chip == 2 && s.dir > 0 || chip == 3 && (!trade || fut) || chip == 4 && !fut) continue;
+            n++;
             int r = o.getInt("result"); double[] now = prices.get(sym);
-            String head = (s.dir > 0 ? "▲ شراء " : "▼ بيع ") + sym + "  •  " + kind(o) + (r > 0 ? "  ✅ الهدف" : r < 0 ? "  ❌ الوقف" : "");
-            String body = o.getString("why") + "\nدخول " + num(s.entry) + " | هدف " + num(s.target) + " | وقف " + num(s.stop)
-                + String.format(Locale.US, "\nعائد/مخاطرة بعد العمولة %.2f", Logic.netRR(s, o.getBoolean("futures")))
-                + "  •  قوة " + s.score + "/5" + (now != null ? "\nالآن " + num(now[0]) : "") + "  •  " + time(o.getLong("time"));
-            card(head, body, s.dir > 0 ? GREEN : RED, v -> menu(sym, o));
+            LinearLayout top = row(); top.setGravity(Gravity.CENTER_VERTICAL); top.addView(icon(sym));
+            LinearLayout name = column(); name.setPadding(dp(10), 0, dp(10), 0);
+            name.addView(bold(sym + " / USDT", 17, TEXT));
+            name.addView(bold((s.dir > 0 ? "▲ شراء" : "▼ بيع") + "  •  " + kind(o) + (r > 0 ? "  ✅" : r < 0 ? "  ❌" : ""), 13, s.dir > 0 ? GREEN : RED));
+            top.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+            LinearLayout c = column(); c.setBackground(round(CARD, 16)); c.setPadding(dp(12), dp(12), dp(12), dp(10));
+            c.addView(top);
+            c.addView(text(o.getString("why"), 13, MUTED));
+            LinearLayout cells = row();
+            cell(cells, "الدخول", num(s.entry), TEXT);
+            cell(cells, String.format(Locale.US, "الهدف +%.2f%%", Math.abs(s.target / s.entry - 1) * 100), num(s.target), GREEN);
+            cell(cells, String.format(Locale.US, "الوقف -%.2f%%", Math.abs(s.stop / s.entry - 1) * 100), num(s.stop), RED);
+            c.addView(cells);
+            c.addView(text(String.format(Locale.US, "عائد/مخاطرة %.2f", Logic.netRR(s, fut)) + "  •  قوة " + s.score + "/5"
+                + (now != null ? "  •  الآن " + num(now[0]) : "") + "\n" + time(o.getLong("time")), 11, MUTED));
+            c.setOnClickListener(v -> menu(sym, o));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.setMargins(dp(12), dp(6), dp(12), dp(4)); list.addView(c, p);
             box(o, now);
         }
+        if (n == 0) add("لسه مفيش فرص قوية", MUTED);
+        else if (n == limit) more(a.length());
     }
-    private void forecasts() throws JSONException {
-        JSONArray a = new JSONArray(Scan.prefs(this).getString("fc", "[]"));
-        int done = 0, right = 0;
-        for (int i = 0; i < a.length(); i++) {
-            JSONObject o = a.getJSONObject(i);
-            if (!o.has("move24")) continue;
-            done++; if (o.getInt("dir") * o.getDouble("move24") > 0) right++;
-        }
-        add(done == 0 ? "لسه مفيش توقع عدى عليه ٢٤ ساعة" : "الاتجاه طلع صح في " + right + " من " + done, TEXT);
-        for (int i = 0; i < a.length() && i < 80; i++) {
-            JSONObject o = a.getJSONObject(i); String sym = o.getString("sym"); int dir = o.getInt("dir");
-            card((dir > 0 ? "▲ " : "▼ ") + sym, "السعر وقت التوقع " + num(o.getDouble("entry")) + "  •  " + time(o.getLong("time")),
-                dir > 0 ? GREEN : RED, v -> menu(sym, null));
-            box(o, prices.get(sym));
-        }
+    private void cell(LinearLayout parent, String label, String value, int color) {
+        LinearLayout c = column();
+        TextView a = text(label, 11, MUTED), b = bold(value, 14, color); a.setGravity(Gravity.CENTER); b.setGravity(Gravity.CENTER);
+        c.addView(a); c.addView(b); parent.addView(c, new LinearLayout.LayoutParams(0, -2, 1f));
     }
     /** Small result box: expected move, real move and the gap between them. */
     private void box(JSONObject o, double[] now) throws JSONException {
@@ -136,18 +296,6 @@ public class Main extends Activity {
         g.setColor(BG); g.setStroke(dp(1), color); g.setCornerRadius(dp(8));
         t.setBackground(g);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2); p.setMargins(dp(16), 0, dp(16), dp(8)); list.addView(t, p);
-    }
-    private void market(String q) {
-        Set<String> f = favs(this);
-        List<String> syms = new ArrayList<>(prices.keySet());
-        Collections.sort(syms, (x, y) -> Boolean.compare(f.contains(y), f.contains(x)));
-        if (syms.isEmpty()) add("بيحمل الأسعار...", MUTED);
-        int n = 0;
-        for (String sym : syms) {
-            if (!sym.contains(q)) continue;
-            if (++n > 80) break;
-            card(sym + (f.contains(sym) ? " ★" : ""), num(prices.get(sym)[0]) + " USDT", TEXT, v -> menu(sym, null));
-        }
     }
     private void performance() throws JSONException {
         JSONArray a = new JSONArray(Scan.prefs(this).getString("log", "[]"));
@@ -192,7 +340,7 @@ public class Main extends Activity {
 
     private void menu(String sym, JSONObject o) {
         boolean fav = favs(this).contains(sym);
-        String[] items = {"شارت", "اختبار على البيانات القديمة", "تنبيه سعر", "حجم الصفقة", fav ? "شيل من المفضلة" : "ضيف للمفضلة", "افتح فوري في OKX", "افتح العقود في OKX"};
+        String[] items = {"شارت", "اختبار على البيانات القديمة", "تنبيه سعر", "حجم الصفقة", fav ? "شيل من المفضلة" : "ضيف للمفضلة", "افتح فوري في OKX", "افتح العقود في OKX", "اسأل الذكاء الاصطناعي"};
         new AlertDialog.Builder(this).setTitle(sym).setItems(items, (d, i) -> {
             if (i == 0) chart(sym, o);
             else if (i == 1) backtest(sym);
@@ -200,7 +348,9 @@ public class Main extends Activity {
             else if (i == 3) size(o);
             else if (i == 4) { Set<String> f = favs(this); if (!f.remove(sym)) f.add(sym); Scan.prefs(this).edit().putStringSet("favs", f).apply(); shown = ""; refresh(); }
             else if (i == 5) open("https://www.okx.com/trade-spot/" + sym.toLowerCase(Locale.US) + "-usdt");
-            else open("https://www.okx.com/trade-swap/" + sym.toLowerCase(Locale.US) + "-usdt-swap");
+            else if (i == 6) open("https://www.okx.com/trade-swap/" + sym.toLowerCase(Locale.US) + "-usdt-swap");
+            else startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "حلل عملة " + sym + " على OKX، وابحث عن آخر أخبارها، واذكر المخاطر."), "ابعت لتطبيق الذكاء الاصطناعي"));
         }).show();
     }
     private void chart(String sym, JSONObject o) {
@@ -281,9 +431,13 @@ public class Main extends Activity {
         Button b = new Button(this); b.setText(s); b.setOnClickListener(l); b.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f)); b.setMinWidth(0); b.setMinimumWidth(0);
         b.setLayoutParams(new LinearLayout.LayoutParams(-2, -2, 1f)); return b;
     }
-    private void add(String s, int color) { list.addView(text(s, 15, color)); }
+    private void add(String s, int color) { TextView t = text(s, 13, color); t.setPadding(dp(16), dp(8), dp(16), dp(8)); list.addView(t); }
+    private TextView bold(String s, int size, int color) { TextView t = text(s, size, color); t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); return t; }
+    private android.graphics.drawable.GradientDrawable round(int color, int radius) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(radius)); return g;
+    }
     private void card(String head, String body, int color, View.OnClickListener l) {
-        LinearLayout c = column(); c.setBackgroundColor(CARD); c.addView(text(head, 16, color)); c.addView(text(body, 13, TEXT));
+        LinearLayout c = column(); c.setBackground(round(CARD, 16)); c.setPadding(dp(8), dp(8), dp(8), dp(8)); c.addView(text(head, 16, color)); c.addView(text(body, 13, TEXT));
         if (l != null) c.setOnClickListener(l);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.setMargins(dp(8), dp(4), dp(8), dp(4)); list.addView(c, p);
     }

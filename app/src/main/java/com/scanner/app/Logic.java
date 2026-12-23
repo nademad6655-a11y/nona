@@ -124,11 +124,15 @@ public final class Logic {
         c.movePercent = (last - entry) / entry * 100;
         return c;
     }
+    /** Three indicators voting: -3..3. */
+    public static int votes(List<Candle> k) {
+        return (k.get(k.size() - 1).c > ema(k, 50) ? 1 : -1) + (ema(k, 50) > ema(k, 200) ? 1 : -1) + (rsi(k) > 50 ? 1 : -1);
+    }
     /** Expected 24h move in percent (signed) from 1H candles, 0 when unclear. A rough estimate. */
     public static double forecast(List<Candle> k) {
         if (k.size() < 200) return 0;
-        double c = k.get(k.size() - 1).c, r = rsi(k);
-        int votes = (c > ema(k, 50) ? 1 : -1) + (ema(k, 50) > ema(k, 200) ? 1 : -1) + (r > 50 ? 1 : -1);
+        double c = k.get(k.size() - 1).c;
+        int votes = votes(k);
         double day = atr(k) * Math.sqrt(24) / c * 100;
         return day * votes / 3.0 * 0.5;
     }
